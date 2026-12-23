@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Lago Helado · Loto de Cristal</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #030712;
+      touch-action: none;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+    .hud {
+      position: fixed;
+      bottom: 18px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      z-index: 12;
+      pointer-events: none;
+    }
+    .btn {
+      pointer-events: auto;
+      background: rgba(7, 16, 32, 0.76);
+      border: 1px solid rgba(145, 225, 255, 0.45);
+      color: #e6f7ff;
+      font-size: 0.76rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      padding: 9px 18px;
+      border-radius: 999px;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      transition: transform 0.18s ease, background 0.2s ease;
+    }
+    .btn:active { transform: scale(0.95); }
+    .btn.active {
+      background: rgba(56, 189, 248, 0.28);
+      border-color: rgba(186, 230, 253, 0.9);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div class="hud">
+    <button class="btn active" id="frostBtn">Escarcha</button>
+    <button class="btn" id="replayBtn">Florecer</button>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.165.0/build/three.module.js";
+
+    const canvas = document.getElementById("c");
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x051022, 0.035);
+
+    const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 160);
+    camera.position.set(0, 1.45, 7.6);
+
+    // 1. Cielo nocturno con aurora boreal y montañas nevadas (shader)
+    const skyGeo = new THREE.PlaneGeometry(75, 28, 1, 1);
+    const skyMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 } },
+      depthWrite: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec2 vUv;
+
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          vec2 uv = vUv;
+          vec3 col = mix(vec3(0.02, 0.05, 0.12), vec3(0.06, 0.17, 0.31), smoothstep(0.0, 0.85, uv.y));
+
+          // Estrellas
+          vec2 starGrid = uv * vec2(180.0, 65.0);
+          float s = hash(floor(starGrid));
+          if (s > 0.992 && uv.y > 0.25) {
+            float twinkle = 0.55 + 0.45 * sin(uTime * 2.5 + s * 90.0);
+            col += vec3(0.75, 0.92, 1.0) * twinkle * smoothstep(0.25, 0.6, uv.y);
+          }
+
+          // Aurora boreal en capas
+          float wave1 = noise(vec2(uv.x * 5.5 + uTime * 0.08, uTime * 0.04));
+          float wave2 = noise(vec2(uv.x * 11.0 - uTime * 0.06, 2.3));
+          float curtain = smoothstep(0.22, 0.78, uv.y) * smoothstep(1.0, 0.52, uv.y);
+          float ribbon = smoothstep(0.28, 0.82, wave1 * 0.7 + wave2 * 0.3) * curtain;
+          vec3 auroraCol = mix(vec3(0.10, 0.78, 0.88), vec3(0.45, 0.35, 0.92), smoothstep(0.35, 0.85, uv.y));
+          col += auroraCol * ribbon * 0.72;
+
+          // Silueta de montañas nevadas
+          float m1 = 0.24 + 0.14 * sin(uv.x * 9.0 + 0.7) + 0.06 * noise(vec2(uv.x * 22.0, 1.0));
+          float m2 = 0.19 + 0.10 * cos(uv.x * 15.0 - 1.2) + 0.04 * noise(vec2(uv.x * 30.0, 4.0));
+          if (uv.y < m1) {
+            float snow = smoothstep(m1 - 0.055, m1, uv.y);
+            col = mix(vec3(0.05, 0.10, 0.19), vec3(0.42, 0.62, 0.78), snow * 0.75);
+          }
+          if (uv.y < m2) {
+            col = mix(vec3(0.03, 0.06, 0.13), col, 0.35);
+          }
+
+          // Ventana cálida de cabaña en el centro-derecha
+          vec2 cabinUv = (uv - vec2(0.56, 0.165)) * vec2(120.0, 80.0);
+          float warmGlow = exp(-dot(cabinUv, cabinUv) * 0.35);
+          col += vec3(1.0, 0.68, 0.32) * warmGlow * 0.9;
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    const sky = new THREE.Mesh(skyGeo, skyMat);
+    sky.position.set(0, 7.5, -24);
+    scene.add(sky);
+
+    // 2. Lago helado con grietas, cáusticas y reflejo del loto
+    const iceGeo = new THREE.PlaneGeometry(46, 36, 1, 1);
+    const iceMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uBloom: { value: 1.0 }
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uBloom;
+        varying vec2 vUv;
+
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          vec2 p = (vUv - 0.5) * vec2(16.0, 14.0);
+          float dist = length(p);
+
+          // Grietas de hielo radiales y onduladas
+          float angle = atan(p.y, p.x);
+          float crackNoise = abs(noise(p * 1.45 + vec2(uTime * 0.04, -uTime * 0.03)) - 0.5);
+          float cracks = smoothstep(0.045, 0.005, crackNoise);
+          float rings = 0.5 + 0.5 * sin(dist * 3.2 - uTime * 1.8);
+          float caustic = pow(rings, 6.0) * exp(-dist * 0.14);
+
+          vec3 baseIce = mix(vec3(0.03, 0.10, 0.20), vec3(0.09, 0.26, 0.42), exp(-dist * 0.18));
+          vec3 glowRef = vec3(0.32, 0.78, 0.98) * exp(-dist * 0.42) * uBloom;
+          vec3 warmCore = vec3(1.0, 0.76, 0.42) * exp(-dist * 1.45) * uBloom * 0.65;
+
+          vec3 col = baseIce + glowRef * 0.65 + warmCore;
+          col += vec3(0.55, 0.90, 1.0) * (cracks * 0.28 + caustic * 0.42);
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    const ice = new THREE.Mesh(iceGeo, iceMat);
+    ice.rotation.x = -Math.PI / 2;
+    ice.position.set(0, 0, -4);
+    scene.add(ice);
+
+    // 3. Iluminación
+    scene.add(new THREE.AmbientLight(0x7dd3fc, 1.1));
+    const keyLight = new THREE.DirectionalLight(0xbae6fd, 2.2);
+    keyLight.position.set(4, 9, 6);
+    scene.add(keyLight);
+    const coreLight = new THREE.PointLight(0xffb454, 4.5, 8);
+    coreLight.position.set(0, 1.35, 0);
+    scene.add(coreLight);
+
+    // 4. Geometría de pétalo cristalino curvado
+    function makePetalGeo(w, h, cup) {
+      const g = new THREE.PlaneGeometry(w, h, 14, 18);
+      const pos = g.attributes.position;
+      const uv = g.attributes.uv;
+      for (let i = 0; i < pos.count; i++) {
+        const u = uv.getX(i);
+        const v = uv.getY(i);
+        const xN = (u - 0.5) * 2;
+        const widthProfile = Math.sin(Math.pow(v, 0.58) * Math.PI * 0.96);
+        const tipPoint = 1.0 - Math.pow(v, 3.0) * 0.42;
+        const x = xN * w * 0.52 * widthProfile * tipPoint;
+        const y = v * h;
+        const zCup = -(1 - xN * xN) * cup * Math.sin(v * Math.PI * 0.85) + Math.pow(v, 2.3) * 0.35;
+        pos.setXYZ(i, x, y, zCup);
+      }
+      g.computeVertexNormals();
+      return g;
+    }
+
+    const lotusGroup = new THREE.Group();
+    lotusGroup.position.set(0, 0.12, 0);
+    scene.add(lotusGroup);
+
+    const petalMat = new THREE.MeshPhysicalMaterial({
+      color: 0x9be7ff,
+      emissive: 0x164e78,
+      emissiveIntensity: 0.65,
+      roughness: 0.12,
+      metalness: 0.08,
+      transmission: 0.55,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide
+    });
+
+    const layers = [
+      { count: 6,  r: 0.16, w: 0.72, h: 1.35, cup: 0.24, baseTilt: 0.16, openTilt: 0.52, y: 0.18 },
+      { count: 8,  r: 0.32, w: 0.92, h: 1.55, cup: 0.28, baseTilt: 0.25, openTilt: 0.88, y: 0.10 },
+      { count: 10, r: 0.52, w: 1.12, h: 1.65, cup: 0.32, baseTilt: 0.34, openTilt: 1.18, y: 0.02 },
+      { count: 12, r: 0.72, w: 1.24, h: 1.52, cup: 0.30, baseTilt: 0.42, openTilt: 1.42, y: -0.06 }
+    ];
+
+    const pivots = [];
+    layers.forEach((layer, li) => {
+      const geo = makePetalGeo(layer.w, layer.h, layer.cup);
+      for (let i = 0; i < layer.count; i++) {
+        const angle = (i / layer.count) * Math.PI * 2 + li * 0.42;
+        const p = new THREE.Group();
+        p.position.set(Math.cos(angle) * layer.r, layer.y, Math.sin(angle) * layer.r);
+        p.rotation.y = -angle + Math.PI / 2;
+        p.add(new THREE.Mesh(geo, petalMat));
+        lotusGroup.add(p);
+        pivots.push({ p, baseTilt: layer.baseTilt, openTilt: layer.openTilt, delay: li * 0.12 });
+      }
+    });
+
+    // Núcleo cálido dorado del loto
+    const coreMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.36, 24, 24),
+      new THREE.MeshBasicMaterial({ color: 0xffd27d })
+    );
+    coreMesh.position.set(0, 0.72, 0);
+    lotusGroup.add(coreMesh);
+
+    // 5. Campo de lotos secundarios sobre el lago
+    const miniGeo = makePetalGeo(0.55, 0.72, 0.18);
+    const miniCount = 38;
+    const miniInst = new THREE.InstancedMesh(miniGeo, petalMat, miniCount * 6);
+    const dummy = new THREE.Object3D();
+    const miniSpots = [];
+    for (let s = 0; s < miniCount; s++) {
+      const x = (Math.random() - 0.5) * 26;
+      const z = -2.8 - Math.random() * 14;
+      if (Math.hypot(x, z) < 2.8) continue;
+      miniSpots.push({ x, z, scale: 0.35 + Math.random() * 0.55 });
+    }
+    let instIdx = 0;
+    for (const spot of miniSpots) {
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2;
+        dummy.position.set(spot.x + Math.cos(a) * 0.18 * spot.scale, 0.08, spot.z + Math.sin(a) * 0.18 * spot.scale);
+        dummy.rotation.set(0.95, -a + Math.PI / 2, 0);
+        dummy.scale.setScalar(spot.scale);
+        dummy.updateMatrix();
+        if (instIdx < miniCount * 6) miniInst.setMatrixAt(instIdx++, dummy.matrix);
+      }
+    }
+    scene.add(miniInst);
+
+    // 6. Nieve y destellos cristalinos
+    const snowCount = 1600;
+    const snowPos = new Float32Array(snowCount * 3);
+    for (let i = 0; i < snowCount; i++) {
+      snowPos[i * 3]     = (Math.random() - 0.5) * 26;
+      snowPos[i * 3 + 1] = Math.random() * 12;
+      snowPos[i * 3 + 2] = (Math.random() - 0.5) * 22;
+    }
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute("position", new THREE.BufferAttribute(snowPos, 3));
+    const snow = new THREE.Points(
+      snowGeo,
+      new THREE.PointsMaterial({ color: 0xdff6ff, size: 0.09, transparent: true, opacity: 0.78, depthWrite: false })
+    );
+    scene.add(snow);
+
+    let frostMode = true;
+    let bloomStart = performance.now();
+    let yaw = 0, dragging = false, lastX = 0;
+
+    const frostBtn = document.getElementById("frostBtn");
+    frostBtn.addEventListener("click", () => {
+      frostMode = !frostMode;
+      frostBtn.classList.toggle("active", frostMode);
+    });
+    document.getElementById("replayBtn").addEventListener("click", () => {
+      bloomStart = performance.now();
+    });
+
+    canvas.addEventListener("pointerdown", (e) => { dragging = true; lastX = e.clientX; });
+    window.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      yaw += (e.clientX - lastX) * 0.007;
+      lastX = e.clientX;
+    });
+    window.addEventListener("pointerup", () => { dragging = false; });
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+    function animate() {
+      const dt = Math.min(0.05, clock.getDelta());
+      const t = clock.getElapsedTime();
+      const elapsed = (performance.now() - bloomStart) / 1000;
+
+      const bloom = Math.min(1, elapsed / 4.2);
+      const crystalPulse = frostMode ? (0.5 + 0.5 * Math.sin(t * 1.1)) : 0;
+
+      skyMat.uniforms.uTime.value = t;
+      iceMat.uniforms.uTime.value = t;
+      iceMat.uniforms.uBloom.value = bloom;
+
+      petalMat.wireframe = frostMode && crystalPulse > 0.86;
+      coreLight.intensity = 3.8 + Math.sin(t * 2.4) * 1.1;
+
+      for (const item of pivots) {
+        const localT = Math.max(0, Math.min(1, (bloom - item.delay) / 0.65));
+        const eased = 1 - Math.pow(1 - localT, 3);
+        item.p.rotation.x = item.baseTilt + (item.openTilt - item.baseTilt) * eased + Math.sin(t * 1.3 + item.delay * 6) * 0.03;
+      }
+
+      const sp = snowGeo.attributes.position;
+      for (let i = 0; i < snowCount; i++) {
+        sp.array[i * 3 + 1] -= dt * (0.65 + (i % 5) * 0.14);
+        sp.array[i * 3] += Math.sin(t * 0.7 + i) * dt * 0.18;
+        if (sp.array[i * 3 + 1] < 0.05) sp.array[i * 3 + 1] = 11.5;
+      }
+      sp.needsUpdate = true;
+
+      lotusGroup.rotation.y = t * 0.18 + yaw;
+      camera.position.x = Math.sin(t * 0.22) * 0.55;
+      camera.position.y = 1.45 + Math.sin(t * 0.35) * 0.18;
+      camera.lookAt(0, 0.85, -1.5);
+
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
+    }
+    animate();
+  </script>
+</body>
+</html>
